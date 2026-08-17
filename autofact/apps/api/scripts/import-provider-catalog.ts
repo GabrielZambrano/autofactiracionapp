@@ -5,14 +5,15 @@ import { extractProviderInvoiceCatalog, normalizeCatalogText } from '../src/prov
 
 const providerRuc = process.argv.find((value) => value.startsWith('--ruc='))?.slice(6) ?? '1793216378001';
 const apply = process.argv.includes('--apply');
+const productionApply = process.argv.includes('--production');
 const confirmedProductionRuc = process.argv.find((value) => value.startsWith('--confirm-production-ruc='))?.slice(25);
 const databaseUrl = new URL(process.env.DATABASE_URL ?? '');
 const localDatabase = ['localhost', '127.0.0.1', '::1'].includes(databaseUrl.hostname);
-if (apply && localDatabase && process.env.ALLOW_LOCAL_CATALOG_IMPORT !== 'true') {
-  throw new Error('Aplicación local bloqueada: configure ALLOW_LOCAL_CATALOG_IMPORT=true.');
-}
-if (apply && !localDatabase && (process.env.ALLOW_PRODUCTION_CATALOG_IMPORT !== 'true' || confirmedProductionRuc !== providerRuc)) {
+if (apply && productionApply && (process.env.ALLOW_PRODUCTION_CATALOG_IMPORT !== 'true' || confirmedProductionRuc !== providerRuc)) {
   throw new Error('Aplicación en producción bloqueada: requiere ALLOW_PRODUCTION_CATALOG_IMPORT=true y --confirm-production-ruc igual al --ruc objetivo.');
+}
+if (apply && !productionApply && (!localDatabase || process.env.ALLOW_LOCAL_CATALOG_IMPORT !== 'true')) {
+  throw new Error('Aplicación local bloqueada: requiere una base local y ALLOW_LOCAL_CATALOG_IMPORT=true.');
 }
 
 const db = new PrismaClient();
@@ -34,7 +35,7 @@ try {
   const servicesToCreate = extracted.services.filter((service) => !descriptions.has(service.key) && !codes.has(service.code));
   const customersToCreate = extracted.customers.filter((customer) => !customerIds.has(customer.identification));
   const report = {
-    mode: apply ? (localDatabase ? 'APPLY_LOCAL' : 'APPLY_PRODUCTION_CONFIRMED') : 'DRY_RUN', generatedAt: new Date().toISOString(), company,
+    mode: apply ? (productionApply ? 'APPLY_PRODUCTION_CONFIRMED' : 'APPLY_LOCAL') : 'DRY_RUN', generatedAt: new Date().toISOString(), company,
     invoicesRead: invoices.length,
     services: { extracted: extracted.services.length, create: servicesToCreate.length, duplicates: extracted.services.length - servicesToCreate.length },
     customers: { extracted: extracted.customers.length, create: customersToCreate.length, duplicates: extracted.customers.length - customersToCreate.length },
