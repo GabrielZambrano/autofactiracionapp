@@ -1,0 +1,17 @@
+{
+  "name": "auto-facturacion",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "postinstall": "node scripts/patch-sri-signer.mjs",
+    "build": "npm run build -ws --if-present",
+    "dev": "npm run dev -w @auto/api & npm run dev -w @auto/web",
+    "test": "npm run test -ws --if-present",
+    "typecheck": "npm run typecheck -ws --if-present",
+    "db:generate": "npm run db:generate -w @auto/api",
+    "db:migrate": "npm run db:migrate -w @auto/api",
+    "db:seed": "npm run db:seed -w @auto/api"
+  },
+  "engines": { "node": ">=20" }
+}

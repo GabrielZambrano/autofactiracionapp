@@ -1,0 +1,27 @@
+.sri-tax-control{display:grid;gap:18px;border-top:3px solid #20b8d8}
+.sri-tax-heading{display:flex;align-items:center;justify-content:space-between;gap:22px}
+.sri-tax-heading small{color:#27bdd8;font-weight:900;letter-spacing:.13em}
+.sri-tax-heading h2{margin:5px 0 7px}
+.sri-tax-heading p{margin:0;color:#8298b2}
+.sri-tax-status{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.sri-tax-status article{padding:15px;border:1px solid #314964;border-radius:11px;background:#142840;display:grid;gap:5px}
+.sri-tax-status span,.sri-tax-status small{color:#8da3ba;font-size:11px}
+.sri-tax-status b{color:#eef7ff;font-size:17px}
+.sri-tax-actions{display:flex;gap:9px;flex-wrap:wrap}
+.sri-last-update{margin:-8px 0 0;color:#8da3ba;font-size:11px}
+.sri-tax-grid{display:grid;grid-template-columns:1.6fr 1fr;gap:18px;padding-top:4px}
+.sri-tax-grid>div{min-width:0;padding:17px;border:1px solid #314963;border-radius:12px;background:#13253c}
+.sri-tax-grid h3{margin:0 0 12px}
+.sri-tax-grid table{min-width:620px}
+.sri-tax-grid td,.sri-tax-grid th{padding:10px 8px}
+.year-note,.year-warning{padding:13px;border-radius:9px;background:#183b55;color:#ccecf3}
+.year-note{margin-top:16px;border-left:3px solid #29b6d5}
+.year-note p{margin:5px 0 0;color:#9db6ca;font-size:12px;line-height:1.45}
+.year-warning{margin:14px 0;border:1px solid #2c7490;font-size:13px}
+.advanced-schedule{margin-top:18px;padding-top:16px;border-top:1px solid #314963}
+.advanced-schedule summary{cursor:pointer;color:#9edfed;font-weight:800}
+.advanced-schedule form{margin-top:16px}
+.sri-tax-control .worker-pill{border:1px solid #35516e;background:#142a43}
+.sri-tax-control .notice,.sri-tax-control .error{margin:0}
+@media(max-width:1050px){.sri-tax-status{grid-template-columns:1fr 1fr}.sri-tax-grid{grid-template-columns:1fr}.sri-tax-heading{align-items:flex-start;flex-direction:column}}
+@media(max-width:650px){.sri-tax-status{grid-template-columns:1fr}.sri-tax-actions{display:grid}.sri-tax-actions button{width:100%}}

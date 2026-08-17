@@ -1,0 +1,33 @@
+.mobile-invitation-action {
+  display: grid;
+  gap: 4px;
+}
+.mobile-access-button {
+  background: #174a62 !important;
+  color: #8fe7f7 !important;
+  border: 1px solid #2c7694 !important;
+  padding: 7px 9px !important;
+  text-align: center !important;
+}
+.mobile-access-pending { color: #ffd27a; }
+.mobile-access-ok { color: #62ddb0; }
+.mobile-access-error { color: #ff9eaa; }
+.company-config-meta small + small {
+  margin-top: 5px;
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.mobile-access-row {
+  display: grid;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid #294861;
+  border-radius: 9px;
+  background: #102137;
+}
+.mobile-access-row .company-config-meta {
+  padding: 0;
+  border: 0;
+}
