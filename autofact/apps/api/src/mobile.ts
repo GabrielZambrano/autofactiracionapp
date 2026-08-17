@@ -82,6 +82,20 @@ const companyProductInput = z.object({
   active: z.boolean().default(true),
 });
 
+export const companyInvoiceInput = z.object({
+  buyerMode: z.enum(['MEMBER', 'CUSTOMER']),
+  buyerId: z.string().cuid(),
+  productId: z.string().cuid(),
+});
+
+export function companyInvoiceIdempotencyKey(companyId: string, clientKey: string) {
+  const key = z.string().trim().min(16).max(128).parse(clientKey);
+  return `company-portal:${crypto.createHash('sha256').update(`${companyId}\0${key}`).digest('hex')}`;
+}
+
+type CompanyInvoiceResult = Awaited<ReturnType<typeof issueCooperativeInvoice>>;
+const companyInvoiceFlights = new Map<string, Promise<CompanyInvoiceResult>>();
+
 function dates(year: number, month?: number, from?: string, to?: string) {
   if (from && to) {
     const end = new Date(`${to}T00:00:00.000Z`);
@@ -209,7 +223,7 @@ export async function registerMobileRoutes(app: FastifyInstance) {
         user: { id: actor.id, email: actor.email, role: actor.role },
         cooperative: { id: company.id, ruc: company.ruc, legalName: company.legalName, email: company.email, address: company.address, status: company.status, category: company.category, establishment: company.establishment, emissionPoint: company.emissionPoint, defaultDescription: company.defaultDescription, defaultVatBps: company.defaultVatBps },
         signature: company.signatures[0] ? { active: true, expiresAt: company.signatures[0].expiresAt } : { active: false },
-        capabilities: { viewMembers: true, issueInvoices: Boolean(company.signatures[0]), manageSchedules: false },
+        capabilities: { viewMembers: true, issueInvoices: Boolean(company.signatures[0]) && company.status === 'ACTIVE' && company.category !== 'C' && !company.validatedByMock, manageSchedules: false },
         portalAccess: { role: portalRole, permissions: permissionsForRole(portalRole) },
       };
     }
@@ -730,13 +744,41 @@ export async function registerMobileRoutes(app: FastifyInstance) {
   });
 
   app.post('/mobile/company/invoices', async (req, reply) => {
-    const { actor, company } = await companyAccount(req);
-    const key = String(req.headers['idempotency-key'] || '');
-    if (!key) return reply.code(400).send({ message: 'Idempotency-Key requerido' });
-    const body = z.object({ buyerMode: z.enum(['MEMBER', 'CUSTOMER']), buyerId: z.string(), description: z.string().trim().min(2).max(300), subtotalCents: z.number().int().positive(), vatBps: z.union([z.literal(0), z.literal(1500)]) }).parse(req.body);
-    const invoice = await issueCooperativeInvoice({ cooperativeId: company.id, idempotencyKey: key, body: { ...body, environment: 'PRODUCTION' } });
-    await audit(actor.id, 'ISSUE_COMPANY_INVOICE_MOBILE', 'CooperativeMemberInvoice', invoice.id, { cooperativeId: company.id, buyerMode: body.buyerMode, status: invoice.status });
-    return reply.code(201).send(invoice);
+    const { actor, company } = await companyAccount(req, 'SALES_MANAGE');
+    if (req.headers['x-confirm-production'] !== 'true') return reply.code(409).send({ message: 'Confirma que la emisión se enviará al motor central en producción' });
+    const clientKey = String(req.headers['idempotency-key'] || '');
+    if (!clientKey) return reply.code(400).send({ message: 'Idempotency-Key requerido' });
+    const key = companyInvoiceIdempotencyKey(company.id, clientKey);
+    const body = companyInvoiceInput.parse(req.body);
+    const previous = await db.cooperativeMemberInvoice.findUnique({ where: { idempotencyKey: key } });
+    if (previous) return previous;
+
+    let flight = companyInvoiceFlights.get(key);
+    const created = !flight;
+    if (!flight) {
+      flight = (async () => {
+        const product = await db.cooperativeProduct.findFirstOrThrow({ where: { id: body.productId, cooperativeId: company.id, active: true } });
+        const vatBps = z.union([z.literal(0), z.literal(1500)]).parse(product.vatBps);
+        await audit(actor.id, 'ISSUE_COMPANY_INVOICE_REQUESTED', 'Cooperative', company.id, { buyerMode: body.buyerMode, buyerId: body.buyerId, productId: product.id, source: 'COMPANY_PORTAL' });
+        try {
+          const invoice = await issueCooperativeInvoice({ cooperativeId: company.id, idempotencyKey: key, body: { buyerMode: body.buyerMode, buyerId: body.buyerId, description: product.description, subtotalCents: product.unitPriceCents, vatBps, environment: 'PRODUCTION' } });
+          await audit(actor.id, 'ISSUE_COMPANY_INVOICE_MOBILE', 'CooperativeMemberInvoice', invoice.id, { cooperativeId: company.id, buyerMode: body.buyerMode, productId: product.id, status: invoice.status });
+          return invoice;
+        } catch (error) {
+          const recorded = await db.cooperativeMemberInvoice.findUnique({ where: { idempotencyKey: key } });
+          await audit(actor.id, 'ISSUE_COMPANY_INVOICE_FAILED', recorded ? 'CooperativeMemberInvoice' : 'Cooperative', recorded?.id ?? company.id, { cooperativeId: company.id, productId: product.id, status: recorded?.status ?? 'NOT_CREATED', error: error instanceof Error ? error.message : 'Error de emisión' });
+          if (recorded) return recorded;
+          throw error;
+        }
+      })();
+      companyInvoiceFlights.set(key, flight);
+    }
+    try {
+      const invoice = await flight;
+      return reply.code(created ? 201 : 200).send(invoice);
+    } finally {
+      if (created && companyInvoiceFlights.get(key) === flight) companyInvoiceFlights.delete(key);
+    }
   });
 
   app.get('/mobile/company/invoices/:id/:kind', async (req, reply) => {
