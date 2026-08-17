@@ -9,7 +9,7 @@ import { taxpayerProvider } from './sri.js';
 import { sendMobileAccessInvitation } from './notifications.js';
 import { issueCooperativeInvoice } from './cooperative-control.js';
 import { companyExpenseInput, companySupplierInput, decodeEvidence, processPortalSyncBatch } from './portal-sync.js';
-import { companyAccountQuery, companyPaymentInput, companyTreasuryQuery, effectiveBalanceStatus, reconcileCompanyAccounts, recordCompanyPayment } from './company-accounts.js';
+import { companyAccountQuery, companyPaymentInput, companyTreasuryQuery, effectiveBalanceStatus, effectiveBalanceStatusWhere, preparedPortalExpenseAccount, recordCompanyPayment } from './company-accounts.js';
 import { ensurePrimaryCashAccount, resolveTreasuryAccount, setSingleDefaultAccount, treasuryAccountInput, treasuryAccountUpdateInput } from './company-treasury.js';
 import { assertCompanyPermission, effectiveCompanyRole, permissionsForRole, rolePermissions, type CompanyPermission } from './company-permissions.js';
 
@@ -470,6 +470,10 @@ export async function registerMobileRoutes(app: FastifyInstance) {
         responsible: body.responsible || null,
         ...(evidence ?? {}),
       } });
+      await tx.companyAccountEntry.create({ data: {
+        cooperativeId: company.id,
+        ...preparedPortalExpenseAccount(item, supplier),
+      } });
       await tx.portalSyncOperation.create({ data: { cooperativeId: company.id, sharedId: item.sharedId, idempotencyKey: `sync:${idempotencyKey}`, origin: 'COMPANY_PORTAL', entityType: 'EXPENSE', entityId: item.id, action: 'CREATE', payload: { documentType: item.documentType, totalCents: item.totalCents, supplierId: item.supplierId } } });
       if (body.paymentMethod !== 'CREDIT') {
         const movement = await tx.companyTreasuryMovement.create({ data: {
@@ -494,7 +498,6 @@ export async function registerMobileRoutes(app: FastifyInstance) {
       return item;
     });
     await audit(actor.id, 'CREATE_COMPANY_PORTAL_EXPENSE', 'CompanyExpenseRecord', expense.id, { sharedId: expense.sharedId, documentType: expense.documentType, paymentMethod: expense.paymentMethod, syncState: expense.syncState, hasEvidence: Boolean(evidence) }, body.reason || undefined);
-    await reconcileCompanyAccounts(company.id);
     void processPortalSyncBatch(app.log);
     return reply.code(201).send({ ...expense, evidence: undefined, supplier });
   });
@@ -502,33 +505,41 @@ export async function registerMobileRoutes(app: FastifyInstance) {
   app.get('/mobile/company/accounts', async (req) => {
     const { company } = await companyAccount(req, 'ACCOUNTS_VIEW');
     const query = companyAccountQuery.parse(req.query);
-    await reconcileCompanyAccounts(company.id);
-    const issuedAt = query.year ? dates(query.year, query.month) : undefined;
-    const rows = await db.companyAccountEntry.findMany({
-      where: {
-        cooperativeId: company.id,
-        direction: query.direction,
-        ...(issuedAt ? { issuedAt } : {}),
-        ...(query.search ? { OR: [
-          { counterpartyName: { contains: query.search, mode: 'insensitive' } },
-          { counterpartyIdentification: { contains: query.search } },
-          { documentNumber: { contains: query.search, mode: 'insensitive' } },
-        ] } : {}),
-      },
-      include: { payments: { orderBy: { paidAt: 'desc' }, take: 5 } },
-      orderBy: [{ dueAt: 'asc' }, { issuedAt: 'desc' }],
-      take: 500,
-    });
+    const issuedAt = dates(query.year, query.month);
     const now = new Date();
+    const baseWhere = {
+      cooperativeId: company.id,
+      direction: query.direction,
+      issuedAt,
+      ...(query.search ? { OR: [
+        { counterpartyName: { contains: query.search, mode: 'insensitive' as const } },
+        { counterpartyIdentification: { contains: query.search } },
+        { documentNumber: { contains: query.search, mode: 'insensitive' as const } },
+      ] } : {}),
+    };
+    const where = { AND: [baseWhere, effectiveBalanceStatusWhere(query.status, now)] };
+    const [rows, totals, overdue] = await Promise.all([
+      db.companyAccountEntry.findMany({
+        where,
+        include: { payments: { orderBy: { paidAt: 'desc' }, take: 5 } },
+        orderBy: [{ dueAt: 'asc' }, { issuedAt: 'desc' }],
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+      db.companyAccountEntry.aggregate({ where, _count: true, _sum: { totalCents: true, paidCents: true } }),
+      db.companyAccountEntry.aggregate({ where: { AND: [where, { status: { not: 'PAID' }, dueAt: { lt: now } }] }, _sum: { totalCents: true, paidCents: true } }),
+    ]);
     const mapped = rows.map((item) => ({ ...item, outstandingCents: Math.max(0, item.totalCents - item.paidCents), effectiveStatus: effectiveBalanceStatus(item.status, item.dueAt, now) }));
-    const items = query.status ? mapped.filter((item) => item.effectiveStatus === query.status) : mapped;
-    return { items, totals: {
-      documents: items.length,
-      totalCents: items.reduce((sum, item) => sum + item.totalCents, 0),
-      paidCents: items.reduce((sum, item) => sum + item.paidCents, 0),
-      outstandingCents: items.reduce((sum, item) => sum + item.outstandingCents, 0),
-      overdueCents: items.filter((item) => item.effectiveStatus === 'OVERDUE').reduce((sum, item) => sum + item.outstandingCents, 0),
-    } };
+    const totalCents = totals._sum.totalCents || 0;
+    const paidCents = totals._sum.paidCents || 0;
+    const overdueCents = Math.max(0, (overdue._sum.totalCents || 0) - (overdue._sum.paidCents || 0));
+    return {
+      items: mapped,
+      page: query.page,
+      pageSize: query.pageSize,
+      totalPages: Math.max(1, Math.ceil(totals._count / query.pageSize)),
+      totals: { documents: totals._count, totalCents, paidCents, outstandingCents: totalCents - paidCents, overdueCents },
+    };
   });
 
   app.put('/mobile/company/accounts/:id/due-date', async (req, reply) => {

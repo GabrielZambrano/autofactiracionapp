@@ -3,6 +3,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import { z } from 'zod';
 import { audit, db } from './lib.js';
 import { companyPaymentMethodSchema, paymentMethodRequiresReference } from './company-payment-methods.js';
+import { reconcileCompanyAccounts } from './company-accounts.js';
 
 export const companySupplierInput = z.object({
   identification: z.string().trim().regex(/^(?:\d{10}|\d{13})$/),
@@ -173,9 +174,31 @@ export async function processPortalSyncBatch(logger?: FastifyBaseLogger, batchSi
 }
 
 export function startPortalSyncWorker(logger: FastifyBaseLogger) {
+  let nextAccountsReconciliationAt = Date.now() + 5 * 60_000;
+  let accountsReconciliation: Promise<void> | undefined;
+  const reconcileAccountsInBackground = () => {
+    if (accountsReconciliation || Date.now() < nextAccountsReconciliationAt) return;
+    nextAccountsReconciliationAt = Date.now() + 5 * 60_000;
+    accountsReconciliation = (async () => {
+      const startedAt = Date.now();
+      const assignments = await db.cooperativeAssignment.findMany({
+        where: { user: { active: true, email: { endsWith: '@company.local' } } },
+        select: { cooperativeId: true },
+        distinct: ['cooperativeId'],
+      });
+      const cooperativeIds = new Set(assignments.map((item) => item.cooperativeId));
+      for (const cooperativeId of cooperativeIds) await reconcileCompanyAccounts(cooperativeId);
+      logger.info({ cooperativeCount: cooperativeIds.size, durationMs: Date.now() - startedAt }, 'Company accounts background reconciliation completed');
+    })().catch((error) => {
+      logger.error({ err: error }, 'Company accounts background reconciliation failed');
+    }).finally(() => {
+      accountsReconciliation = undefined;
+    });
+  };
   const run = async () => {
     try { await processPortalSyncBatch(logger); }
     catch (error) { logger.error({ err: error }, 'company portal synchronization worker failed'); }
+    reconcileAccountsInBackground();
   };
   void run();
   return setInterval(() => void run(), 10_000);

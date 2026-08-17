@@ -8,8 +8,10 @@ export const companyAccountQuery = z.object({
   direction: z.enum(['RECEIVABLE', 'PAYABLE']),
   status: z.enum(['OPEN', 'PARTIAL', 'PAID', 'OVERDUE']).optional(),
   search: z.string().trim().max(100).optional(),
-  year: z.coerce.number().int().min(2020).max(2100).optional(),
+  year: z.coerce.number().int().min(2020).max(2100).default(new Date().getFullYear()),
   month: z.coerce.number().int().min(1).max(12).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(100),
 });
 
 export const companyTreasuryQuery = z.object({
@@ -43,6 +45,13 @@ export function effectiveBalanceStatus(status: 'OPEN' | 'PARTIAL' | 'PAID', dueA
   return status !== 'PAID' && dueAt && dueAt.getTime() < now.getTime() ? 'OVERDUE' as const : status;
 }
 
+export function effectiveBalanceStatusWhere(status: 'OPEN' | 'PARTIAL' | 'PAID' | 'OVERDUE' | undefined, now = new Date()): Prisma.CompanyAccountEntryWhereInput {
+  if (status === 'OVERDUE') return { status: { not: 'PAID' }, dueAt: { lt: now } };
+  if (status === 'OPEN' || status === 'PARTIAL') return { status, OR: [{ dueAt: null }, { dueAt: { gte: now } }] };
+  if (status === 'PAID') return { status };
+  return {};
+}
+
 function invoiceNumber(item: { establishment: string; emissionPoint: string; sequence: number }) {
   return `${item.establishment}-${item.emissionPoint}-${String(item.sequence).padStart(9, '0')}`;
 }
@@ -66,7 +75,35 @@ function expenseSettlementFields(item: { paymentMethod: string; paymentDate: Dat
   };
 }
 
-export async function reconcileCompanyAccounts(cooperativeId: string) {
+export function preparedPortalExpenseAccount(item: {
+  id: string;
+  documentNumber: string | null;
+  description: string;
+  issuedAt: Date;
+  totalCents: number;
+  responsible: string | null;
+  paymentMethod: string;
+  paymentDate: Date | null;
+  dueAt: Date | null;
+}, supplier?: { identification: string; legalName: string } | null) {
+  return {
+    direction: 'PAYABLE' as const,
+    sourceType: 'PORTAL_EXPENSE' as const,
+    companyExpenseId: item.id,
+    counterpartyIdentification: supplier?.identification,
+    counterpartyName: supplier?.legalName || item.responsible || 'Gasto interno',
+    documentNumber: item.documentNumber || 'Sin comprobante',
+    description: item.description,
+    issuedAt: item.issuedAt,
+    totalCents: item.totalCents,
+    origin: 'COMPANY_PORTAL' as const,
+    ...expenseSettlementFields(item),
+  };
+}
+
+const reconciliationState = new Map<string, Promise<void>>();
+
+async function performCompanyAccountsReconciliation(cooperativeId: string) {
   const [sales, purchases, portalExpenses] = await Promise.all([
     db.cooperativeMemberInvoice.findMany({
       where: { cooperativeId, environment: 'PRODUCTION', status: 'AUTHORIZED' },
@@ -112,21 +149,29 @@ export async function reconcileCompanyAccounts(cooperativeId: string) {
   }
 
   for (const item of portalExpenses) {
+    const data = preparedPortalExpenseAccount(item, item.supplier);
     const entry = await db.companyAccountEntry.upsert({
       where: { companyExpenseId: item.id },
       create: {
-        cooperativeId, direction: 'PAYABLE', sourceType: 'PORTAL_EXPENSE', companyExpenseId: item.id,
-        counterpartyIdentification: item.supplier?.identification, counterpartyName: item.supplier?.legalName || item.responsible || 'Gasto interno',
-        documentNumber: item.documentNumber || 'Sin comprobante', description: item.description, issuedAt: item.issuedAt,
-        totalCents: item.totalCents, origin: 'COMPANY_PORTAL', ...expenseSettlementFields(item),
+        cooperativeId, ...data,
       },
       update: {
-        counterpartyIdentification: item.supplier?.identification, counterpartyName: item.supplier?.legalName || item.responsible || 'Gasto interno',
-        documentNumber: item.documentNumber || 'Sin comprobante', description: item.description, issuedAt: item.issuedAt, totalCents: item.totalCents,
-        ...expenseSettlementFields(item),
+        ...data,
       },
     });
     await normalizeEntryPayment(entry);
+  }
+}
+
+export async function reconcileCompanyAccounts(cooperativeId: string) {
+  const current = reconciliationState.get(cooperativeId);
+  if (current) return current;
+  const inFlight = performCompanyAccountsReconciliation(cooperativeId);
+  reconciliationState.set(cooperativeId, inFlight);
+  try {
+    await inFlight;
+  } finally {
+    if (reconciliationState.get(cooperativeId) === inFlight) reconciliationState.delete(cooperativeId);
   }
 }
 
