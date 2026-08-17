@@ -1,0 +1,838 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  OPERATOR
+  MEMBER
+}
+enum EntityStatus {
+  PENDING
+  ACTIVE
+  INACTIVE
+}
+enum SignatureStatus {
+  VALID
+  EXPIRED
+  REVOKED
+}
+enum InvoiceStatus {
+  QUEUED
+  PROCESSING
+  AUTHORIZED
+  REJECTED
+  PENDING
+  FAILED
+  BLOCKED
+}
+enum ExecutionStatus {
+  SCHEDULED
+  QUEUED
+  PROCESSING
+  COMPLETED
+  BLOCKED
+  FAILED
+  CANCELLED
+}
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  CLOSED
+}
+enum AlertKind {
+  SIGNATURE_EXPIRING
+  SIGNATURE_EXPIRED
+  SRI_FAILURE
+  INVOICE_NOT_PROCESSED
+  EMAIL_FAILURE
+  TAX_VALIDATION
+}
+enum Environment {
+  TESTING
+  PRODUCTION
+}
+
+enum BillingMode {
+  TESTING
+  PRODUCTION
+  INACTIVE
+}
+
+enum PortalSyncOrigin {
+  AUTOFACT
+  COMPANY_PORTAL
+}
+
+enum PortalSyncState {
+  PENDING
+  PROCESSING
+  SYNCED
+  ERROR
+}
+
+enum PortalSyncEntityType {
+  PROVIDER
+  EXPENSE
+  SALE
+  ACCOUNT
+  PAYMENT
+  TREASURY
+  TREASURY_ACCOUNT
+}
+
+enum ExpenseDocumentType {
+  INVOICE
+  OTHER_VALID_DOCUMENT
+  NO_DOCUMENT
+}
+
+enum CompanyAccountDirection {
+  RECEIVABLE
+  PAYABLE
+}
+
+enum CompanyAccountSourceType {
+  AUTOFACT_SALE
+  AUTOFACT_PURCHASE
+  PORTAL_EXPENSE
+}
+
+enum CompanyAccountStatus {
+  OPEN
+  PARTIAL
+  PAID
+}
+
+enum CompanyPortalRole {
+  COMPANY_ADMIN
+  SALES
+  PURCHASES
+  TREASURY
+  ACCOUNTANT
+  READ_ONLY
+}
+
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  passwordHash String
+  pendingPasswordHash String?
+  pendingPasswordExpiresAt DateTime?
+  name String
+  role Role
+  driverId String? @unique
+  active Boolean @default(true)
+  failedLogins Int @default(0)
+  lockedUntil DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  assignments CooperativeAssignment[]
+  sessions Session[]
+  auditLogs AuditLog[]
+  driver Driver? @relation(fields: [driverId], references: [id], onDelete: SetNull)
+}
+
+model Session {
+  id String @id @default(cuid())
+  userId String
+  tokenHash String @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Cooperative {
+  id String @id @default(cuid())
+  ruc String @unique
+  legalName String
+  email String
+  address String?
+  defaultDescription String
+  defaultVatBps Int @default(0)
+  category String @default("A")
+  establishment String @default("001")
+  emissionPoint String @default("001")
+  nextSequence Int @default(1)
+  status EntityStatus @default(PENDING)
+  validatedByMock Boolean @default(false)
+  validationData Json?
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  drivers Driver[]
+  assignments CooperativeAssignment[]
+  rule BillingRule?
+  invoices Invoice[]
+  alerts Alert[]
+  signatures CooperativeSignature[]
+  memberInvoices CooperativeMemberInvoice[]
+  customers CooperativeCustomer[]
+  products CooperativeProduct[]
+  expenses CooperativeExpense[]
+  suppliers CompanySupplier[]
+  portalExpenses CompanyExpenseRecord[]
+  portalSyncOperations PortalSyncOperation[]
+  accountEntries CompanyAccountEntry[]
+  accountPayments CompanyAccountPayment[]
+  treasuryMovements CompanyTreasuryMovement[]
+  treasuryAccounts CompanyTreasuryAccount[]
+  invoiceRules CooperativeInvoiceRule[]
+  driverBillingRules DriverBillingRule[]
+}
+
+model CooperativeCustomer {
+  id String @id @default(cuid())
+  cooperativeId String
+  identification String
+  legalName String
+  email String?
+  address String?
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  invoices CooperativeMemberInvoice[]
+  rules CooperativeInvoiceRule[]
+  @@unique([cooperativeId, identification])
+  @@index([cooperativeId, legalName])
+}
+
+model CooperativeProduct {
+  id String @id @default(cuid())
+  cooperativeId String
+  code String
+  name String
+  description String
+  unitPriceCents Int
+  vatBps Int @default(0)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  @@unique([cooperativeId, code])
+  @@index([cooperativeId, name])
+}
+
+model CooperativeExpense {
+  id String @id @default(cuid())
+  cooperativeId String
+  accessKey String @unique
+  issuerRuc String
+  issuerName String
+  documentNumber String
+  issuedAt DateTime
+  subtotalCents Int
+  vatCents Int
+  totalCents Int
+  description String?
+  xml Bytes
+  sha256 String @unique
+  createdAt DateTime @default(now())
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  portalRecord CompanyExpenseRecord?
+  accountEntry CompanyAccountEntry?
+  @@index([cooperativeId, issuedAt])
+}
+
+model CompanySupplier {
+  id String @id @default(cuid())
+  sharedId String @unique @default(uuid())
+  cooperativeId String
+  identification String
+  legalName String
+  email String?
+  address String?
+  phone String?
+  active Boolean @default(true)
+  origin PortalSyncOrigin @default(COMPANY_PORTAL)
+  syncState PortalSyncState @default(PENDING)
+  syncError String?
+  syncedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  expenses CompanyExpenseRecord[]
+  @@unique([cooperativeId, identification])
+  @@index([cooperativeId, legalName])
+  @@index([cooperativeId, syncState])
+}
+
+model CompanyExpenseRecord {
+  id String @id @default(cuid())
+  sharedId String @unique @default(uuid())
+  idempotencyKey String @unique
+  cooperativeId String
+  supplierId String?
+  cooperativeExpenseId String? @unique
+  documentType ExpenseDocumentType
+  documentNumber String?
+  accessKey String? @unique
+  issuedAt DateTime
+  description String
+  subtotalCents Int
+  vatCents Int
+  totalCents Int
+  paymentMethod String
+  paymentReference String?
+  paymentDate DateTime?
+  dueAt DateTime?
+  reason String?
+  responsible String?
+  evidenceName String?
+  evidenceMime String?
+  evidenceSha256 String?
+  evidence Bytes?
+  origin PortalSyncOrigin @default(COMPANY_PORTAL)
+  syncState PortalSyncState @default(PENDING)
+  syncError String?
+  syncedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  supplier CompanySupplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  cooperativeExpense CooperativeExpense? @relation(fields: [cooperativeExpenseId], references: [id], onDelete: SetNull)
+  accountEntry CompanyAccountEntry?
+  treasuryMovement CompanyTreasuryMovement?
+  @@index([cooperativeId, issuedAt])
+  @@index([cooperativeId, syncState])
+}
+
+model PortalSyncOperation {
+  id String @id @default(cuid())
+  cooperativeId String
+  sharedId String
+  idempotencyKey String @unique
+  origin PortalSyncOrigin
+  entityType PortalSyncEntityType
+  entityId String
+  action String
+  state PortalSyncState @default(PENDING)
+  attempts Int @default(0)
+  maxAttempts Int @default(3)
+  nextAttemptAt DateTime @default(now())
+  lockedAt DateTime?
+  processedAt DateTime?
+  lastError String?
+  payload Json?
+  result Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  @@index([cooperativeId, entityType, sharedId, action])
+  @@index([state, nextAttemptAt])
+  @@index([cooperativeId, createdAt])
+}
+
+model CompanyAccountEntry {
+  id String @id @default(cuid())
+  sharedId String @unique @default(uuid())
+  cooperativeId String
+  direction CompanyAccountDirection
+  sourceType CompanyAccountSourceType
+  cooperativeInvoiceId String? @unique
+  cooperativeExpenseId String? @unique
+  companyExpenseId String? @unique
+  counterpartyIdentification String?
+  counterpartyName String
+  documentNumber String
+  description String?
+  issuedAt DateTime
+  dueAt DateTime?
+  totalCents Int
+  paidCents Int @default(0)
+  status CompanyAccountStatus @default(OPEN)
+  paymentMethod String?
+  origin PortalSyncOrigin @default(AUTOFACT)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  cooperativeInvoice CooperativeMemberInvoice? @relation(fields: [cooperativeInvoiceId], references: [id], onDelete: SetNull)
+  cooperativeExpense CooperativeExpense? @relation(fields: [cooperativeExpenseId], references: [id], onDelete: SetNull)
+  companyExpense CompanyExpenseRecord? @relation(fields: [companyExpenseId], references: [id], onDelete: SetNull)
+  payments CompanyAccountPayment[]
+  @@index([cooperativeId, direction, status])
+  @@index([cooperativeId, dueAt])
+  @@index([cooperativeId, issuedAt])
+}
+
+model CompanyAccountPayment {
+  id String @id @default(cuid())
+  sharedId String @unique @default(uuid())
+  idempotencyKey String @unique
+  cooperativeId String
+  accountEntryId String
+  amountCents Int
+  paidAt DateTime
+  method String
+  reference String?
+  note String?
+  origin PortalSyncOrigin @default(COMPANY_PORTAL)
+  syncState PortalSyncState @default(PENDING)
+  syncError String?
+  syncedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  accountEntry CompanyAccountEntry @relation(fields: [accountEntryId], references: [id], onDelete: Cascade)
+  treasuryMovement CompanyTreasuryMovement?
+  @@index([cooperativeId, paidAt])
+  @@index([cooperativeId, syncState])
+  @@index([accountEntryId, paidAt])
+}
+
+model CompanyTreasuryMovement {
+  id String @id @default(cuid())
+  sharedId String @unique @default(uuid())
+  idempotencyKey String @unique
+  cooperativeId String
+  treasuryAccountId String?
+  companyExpenseId String? @unique
+  accountPaymentId String? @unique
+  accountType String
+  direction String
+  paymentMethod String
+  amountCents Int
+  movementAt DateTime
+  reference String?
+  description String
+  origin PortalSyncOrigin @default(COMPANY_PORTAL)
+  syncState PortalSyncState @default(PENDING)
+  syncError String?
+  syncedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  treasuryAccount CompanyTreasuryAccount? @relation(fields: [treasuryAccountId], references: [id], onDelete: SetNull)
+  companyExpense CompanyExpenseRecord? @relation(fields: [companyExpenseId], references: [id], onDelete: Cascade)
+  accountPayment CompanyAccountPayment? @relation(fields: [accountPaymentId], references: [id], onDelete: Cascade)
+  @@index([cooperativeId, movementAt])
+  @@index([cooperativeId, accountType, direction])
+  @@index([cooperativeId, syncState])
+}
+
+model CompanyTreasuryAccount {
+  id String @id @default(cuid())
+  sharedId String @unique @default(uuid())
+  cooperativeId String
+  name String
+  accountType String
+  bankName String?
+  accountNumberMasked String?
+  isDefault Boolean @default(false)
+  active Boolean @default(true)
+  origin PortalSyncOrigin @default(COMPANY_PORTAL)
+  syncState PortalSyncState @default(PENDING)
+  syncError String?
+  syncedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  movements CompanyTreasuryMovement[]
+  @@unique([cooperativeId, name])
+  @@index([cooperativeId, accountType, active])
+  @@index([cooperativeId, syncState])
+}
+
+model CooperativeSignature {
+  id String @id @default(cuid())
+  cooperativeId String
+  encryptedFile Bytes
+  encryptedPassword Bytes
+  fileIv Bytes
+  passwordIv Bytes
+  expiresAt DateTime
+  validFrom DateTime?
+  subject String?
+  issuer String?
+  serialNumber String?
+  fingerprint String
+  status SignatureStatus
+  createdAt DateTime @default(now())
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id])
+  @@index([cooperativeId, status])
+}
+
+model CooperativeMemberInvoice {
+  id String @id @default(cuid())
+  cooperativeId String
+  memberId String?
+  customerId String?
+  idempotencyKey String @unique
+  environment Environment
+  establishment String
+  emissionPoint String
+  sequence Int
+  accessKey String? @unique
+  description String
+  subtotalCents Int
+  vatCents Int
+  totalCents Int
+  status InvoiceStatus @default(PROCESSING)
+  sriResponse Json?
+  buyerRuc String?
+  buyerName String?
+  buyerEmail String?
+  buyerAddress String?
+  authorizedXml Bytes?
+  ridePdf Bytes?
+  emailSentAt DateTime?
+  authorizedAt DateTime?
+  createdAt DateTime @default(now())
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id])
+  member Driver? @relation(fields: [memberId], references: [id])
+  customer CooperativeCustomer? @relation(fields: [customerId], references: [id])
+  execution CooperativeInvoiceExecution?
+  accountEntry CompanyAccountEntry?
+  @@unique([cooperativeId, establishment, emissionPoint, sequence])
+  @@index([cooperativeId, authorizedAt])
+}
+
+model NotificationSetting {
+  id String @id @default("global")
+  smtpHost String @default("smtp.gmail.com")
+  smtpPort Int @default(465)
+  smtpSecure Boolean @default(true)
+  smtpUser String?
+  encryptedPassword Bytes?
+  passwordIv Bytes?
+  fromName String @default("Auto Facturación")
+  fromEmail String?
+  alertRecipients String[] @default([])
+  invoiceCopyRecipients String[] @default([])
+  sendInvoiceEmails Boolean @default(true)
+  sendAlertEmails Boolean @default(true)
+  notifyExecutionFailures Boolean @default(true)
+  notifySignatureExpiry Boolean @default(true)
+  signatureExpiryDays Int @default(30)
+  includeTechnicalDetails Boolean @default(false)
+  updatedAt DateTime @updatedAt
+}
+
+model CooperativeInvoiceRule {
+  id String @id @default(cuid())
+  cooperativeId String
+  memberId String?
+  customerId String?
+  buyerMode String
+  weekdays Int[]
+  localTime String
+  timezone String @default("America/Guayaquil")
+  amountCents Int
+  vatBps Int
+  description String
+  environment Environment @default(TESTING)
+  active Boolean @default(true)
+  pausedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  member Driver? @relation(fields: [memberId], references: [id])
+  customer CooperativeCustomer? @relation(fields: [customerId], references: [id])
+  executions CooperativeInvoiceExecution[]
+  @@index([cooperativeId, active])
+}
+
+model CooperativeInvoiceExecution {
+  id String @id @default(cuid())
+  ruleId String
+  scheduledFor DateTime
+  idempotencyKey String @unique
+  status ExecutionStatus @default(SCHEDULED)
+  blockReason String?
+  attempts Int @default(0)
+  invoiceId String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  rule CooperativeInvoiceRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  invoice CooperativeMemberInvoice? @relation(fields: [invoiceId], references: [id])
+  @@index([scheduledFor, status])
+}
+
+model CooperativeAssignment {
+  userId String
+  cooperativeId String
+  companyPortalRole CompanyPortalRole?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  @@id([userId, cooperativeId])
+}
+
+model Driver {
+  id String @id @default(cuid())
+  cooperativeId String
+  ruc String @unique
+  legalName String
+  tradeName String?
+  email String?
+  establishment String
+  emissionPoint String
+  nextSequence Int @default(1)
+  status EntityStatus @default(PENDING)
+  billingMode BillingMode @default(PRODUCTION)
+  validatedByMock Boolean @default(false)
+  validationData Json?
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id])
+  signatures ElectronicSignature[]
+  invoices Invoice[]
+  executions BillingExecution[]
+  alerts Alert[]
+  expenses Expense[]
+  cooperativeInvoices CooperativeMemberInvoice[]
+  cooperativeInvoiceRules CooperativeInvoiceRule[]
+  billingRule DriverBillingRule?
+  billingExecutions DriverBillingExecution[]
+  mobileUser User?
+  customers DriverCustomer[]
+  products DriverProduct[]
+  @@index([cooperativeId, status])
+}
+
+model DriverCustomer {
+  id String @id @default(cuid())
+  driverId String
+  identification String
+  legalName String
+  email String?
+  address String?
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  @@unique([driverId, identification])
+  @@index([driverId, legalName])
+}
+
+model DriverProduct {
+  id String @id @default(cuid())
+  driverId String
+  code String
+  name String
+  description String
+  unitPriceCents Int
+  vatBps Int @default(0)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  @@unique([driverId, code])
+  @@index([driverId, name])
+}
+
+model DriverBillingRule {
+  id String @id @default(cuid())
+  cooperativeId String
+  driverId String @unique
+  weekdays Int[]
+  localTime String
+  timezone String @default("America/Guayaquil")
+  amountCents Int
+  vatBps Int
+  description String
+  environment Environment @default(TESTING)
+  buyerMode String @default("COOPERATIVE")
+  repeatWeekly Boolean @default(true)
+  active Boolean @default(true)
+  pausedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id], onDelete: Cascade)
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  executions DriverBillingExecution[]
+  @@index([cooperativeId, active])
+}
+
+model DriverBillingExecution {
+  id String @id @default(cuid())
+  ruleId String
+  driverId String
+  scheduledFor DateTime
+  idempotencyKey String @unique
+  status ExecutionStatus @default(SCHEDULED)
+  blockReason String?
+  attempts Int @default(0)
+  invoiceId String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  rule DriverBillingRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  @@index([scheduledFor, status])
+}
+
+model Expense {
+  id String @id @default(cuid())
+  driverId String
+  accessKey String @unique
+  issuerRuc String
+  issuerName String
+  documentNumber String
+  issuedAt DateTime
+  subtotalCents Int
+  vatCents Int
+  totalCents Int
+  description String?
+  xml Bytes
+  sha256 String @unique
+  createdAt DateTime @default(now())
+  driver Driver @relation(fields: [driverId], references: [id])
+  @@index([driverId, issuedAt])
+}
+
+model ElectronicSignature {
+  id String @id @default(cuid())
+  driverId String
+  encryptedFile Bytes
+  encryptedPassword Bytes
+  fileIv Bytes
+  passwordIv Bytes
+  expiresAt DateTime
+  validFrom DateTime?
+  subject String?
+  issuer String?
+  serialNumber String?
+  fingerprint String
+  status SignatureStatus
+  createdAt DateTime @default(now())
+  driver Driver @relation(fields: [driverId], references: [id])
+  @@index([driverId, status])
+}
+
+model BillingRule {
+  id String @id @default(cuid())
+  cooperativeId String @unique
+  weekdays Int[]
+  localTime String
+  timezone String @default("America/Guayaquil")
+  amountCents Int
+  vatBps Int
+  description String
+  environment Environment @default(TESTING)
+  buyerMode String @default("COOPERATIVE")
+  repeatWeekly Boolean @default(true)
+  active Boolean @default(true)
+  pausedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id])
+  executions BillingExecution[]
+}
+
+model BillingExecution {
+  id String @id @default(cuid())
+  ruleId String
+  driverId String
+  scheduledFor DateTime
+  idempotencyKey String @unique
+  status ExecutionStatus @default(SCHEDULED)
+  blockReason String?
+  attempts Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  rule BillingRule @relation(fields: [ruleId], references: [id])
+  driver Driver @relation(fields: [driverId], references: [id])
+  invoice Invoice?
+  @@index([scheduledFor, status])
+}
+
+model Invoice {
+  id String @id @default(cuid())
+  cooperativeId String
+  driverId String
+  executionId String? @unique
+  idempotencyKey String @unique
+  environment Environment
+  establishment String
+  emissionPoint String
+  sequence Int
+  accessKey String? @unique
+  description String
+  subtotalCents Int
+  vatCents Int
+  totalCents Int
+  status InvoiceStatus @default(QUEUED)
+  authorizedAt DateTime?
+  sriResponse Json?
+  emailSentAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cooperative Cooperative @relation(fields: [cooperativeId], references: [id])
+  driver Driver @relation(fields: [driverId], references: [id])
+  execution BillingExecution? @relation(fields: [executionId], references: [id])
+  attempts SriAttempt[]
+  artifacts Artifact[]
+  @@unique([driverId, establishment, emissionPoint, sequence])
+  @@index([cooperativeId, status, createdAt])
+}
+
+model SriAttempt {
+  id String @id @default(cuid())
+  invoiceId String
+  attempt Int
+  result String
+  technicalDetail Json?
+  createdAt DateTime @default(now())
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+  @@unique([invoiceId, attempt])
+}
+
+model Artifact {
+  id String @id @default(cuid())
+  invoiceId String
+  kind String
+  storageKey String @unique
+  sha256 String
+  size Int
+  createdAt DateTime @default(now())
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+}
+
+model Alert {
+  id String @id @default(cuid())
+  cooperativeId String?
+  driverId String?
+  kind AlertKind
+  status AlertStatus @default(OPEN)
+  deduplicationKey String @unique
+  title String
+  message String
+  technicalDetail Json?
+  resolutionNote String?
+  acknowledgedAt DateTime?
+  closedAt DateTime?
+  emailSentAt DateTime?
+  createdAt DateTime @default(now())
+  cooperative Cooperative? @relation(fields: [cooperativeId], references: [id])
+  driver Driver? @relation(fields: [driverId], references: [id])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id BigInt @id @default(autoincrement())
+  actorId String?
+  action String
+  entityType String
+  entityId String?
+  requestId String?
+  reason String?
+  before Json?
+  after Json?
+  createdAt DateTime @default(now())
+  actor User? @relation(fields: [actorId], references: [id])
+  @@index([entityType, entityId, createdAt])
+}
+
+model IdempotencyRecord {
+  key String @id
+  actorId String
+  operation String
+  response Json
+  createdAt DateTime @default(now())
+}
